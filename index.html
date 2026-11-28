@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bruit">
+<meta name="theme-color" content="#0b0d12">
+<title>Moniteur de bruit</title>
+<style>
+  :root {
+    --bg: #0b0d12; --card: #161a22; --text: #eef1f6; --muted: #8b93a3;
+    --ok: #34c759; --warn: #ff9f0a; --bad: #ff3b30; --accent: #0a84ff;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); gap: 16px; transition: background .25s; }
+  body.alert { animation: flash 0.6s ease-in-out infinite alternate; }
+  @keyframes flash { from { background: var(--bg); } to { background: #5a0d0a; } }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 22px; margin: 0; font-weight: 600; }
+  .pill { font-size: 14px; color: var(--muted); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr; gap: 16px; min-height: 0; }
+  @media (min-width: 800px) { main { grid-template-columns: 1.2fr 1fr; } }
+  .card { background: var(--card); border-radius: 20px; padding: 20px; min-width: 0; }
+  .meter { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  .level { font-size: clamp(72px, 16vw, 160px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .level small { font-size: .25em; color: var(--muted); font-weight: 500; }
+  .status { font-size: 24px; font-weight: 600; }
+  .bar { width: 100%; height: 22px; background: #0003; border-radius: 11px; position: relative; overflow: hidden; }
+  .bar .fill { height: 100%; width: 0; border-radius: 11px; background: var(--ok); transition: width .08s linear, background .3s; }
+  .bar .thr { position: absolute; top: -4px; bottom: -4px; width: 3px; background: #fff; border-radius: 2px; }
+  canvas { width: 100%; height: 160px; display: block; }
+  .side { display: flex; flex-direction: column; gap: 16px; }
+  label { display: block; font-size: 15px; color: var(--muted); margin-bottom: 6px; }
+  label b { color: var(--text); }
+  input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 17px; font-weight: 600; border: 0; border-radius: 14px; padding: 14px 18px; background: #2a303c; color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); }
+  button.big { font-size: 22px; padding: 20px 32px; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; font-size: 16px; }
+  .toggle input { width: 24px; height: 24px; accent-color: var(--accent); }
+  input[type=text] { width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid #2a303c; background: #0b0d12; color: var(--text); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center; }
+  .stats div { background: #0003; border-radius: 12px; padding: 10px 4px; }
+  .stats b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+  .stats span { font-size: 12px; color: var(--muted); }
+  #start { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 24px; text-align: center; z-index: 10; }
+  #start p { color: var(--muted); max-width: 480px; margin: 0; line-height: 1.4; }
+  #err { color: var(--bad); }
+  #log { font-size: 13px; color: var(--muted); max-height: 120px; overflow: auto; margin: 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+
+<div id="start">
+  <div style="font-size:64px">👂</div>
+  <h1>Moniteur de bruit</h1>
+  <p>Mesure le niveau sonore avec le micro de l'appareil et alerte quand ça devient trop fort. Rien n'est enregistré ni envoyé : tout reste sur l'appareil.</p>
+  <button class="primary big" id="go">Démarrer l'écoute</button>
+  <p id="err"></p>
+</div>
+
+<header>
+  <h1>🔊 Bruit à la maison</h1>
+  <span class="pill" id="clock"></span>
+</header>
+
+<main>
+  <section class="card meter">
+    <div class="level"><span id="db">--</span><small> dB</small></div>
+    <div class="status" id="status">Calme</div>
+    <div class="bar"><div class="fill" id="fill"></div><div class="thr" id="thrMark"></div></div>
+    <canvas id="chart"></canvas>
+    <div class="pill">Historique 5 dernières minutes</div>
+  </section>
+
+  <section class="side">
+    <div class="card">
+      <label>Seuil d'alerte : <b id="thrVal"></b> dB</label>
+      <input type="range" id="thr" min="40" max="100" step="1">
+      <label>Durée au-dessus du seuil avant alerte : <b id="durVal"></b> s</label>
+      <input type="range" id="dur" min="0.5" max="10" step="0.5">
+      <label>Pause entre deux alertes : <b id="coolVal"></b> s</label>
+      <input type="range" id="cool" min="5" max="120" step="5">
+      <label>Correction de calibration : <b id="offVal"></b> dB</label>
+      <input type="range" id="off" min="-20" max="20" step="1">
+    </div>
+
+    <div class="card">
+      <div class="toggle">Bip sonore <input type="checkbox" id="beep"></div>
+      <div class="toggle">Message vocal <input type="checkbox" id="voice"></div>
+      <input type="text" id="msg" placeholder="Message vocal">
+      <div class="row" style="margin-top:12px">
+        <button id="test">Tester l'alerte</button>
+        <button id="pause">Pause</button>
+        <button id="reset">Remettre à zéro</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="stats">
+        <div><b id="nAlerts">0</b><span>alertes</span></div>
+        <div><b id="peak">--</b><span>pic (dB)</span></div>
+        <div><b id="loudPct">0%</b><span>temps trop fort</span></div>
+      </div>
+      <ul id="log"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const DEFAULTS = { thr: 70, dur: 2, cool: 20, off: 0, beep: true, voice: true, msg: "Les enfants, un peu moins fort s'il vous plaît !" };
+  let cfg = { ...DEFAULTS };
+  try { Object.assign(cfg, JSON.parse(localStorage.getItem('bruit-cfg') || '{}')); } catch {}
+  const save = () => { try { localStorage.setItem('bruit-cfg', JSON.stringify(cfg)); } catch {} };
+
+  // --- UI bindings
+  const bindRange = (id, fmt = v => v) => {
+    const el = $(id), out = $(id + 'Val');
+    el.value = cfg[id]; out.textContent = fmt(cfg[id]);
+    el.addEventListener('input', () => { cfg[id] = +el.value; out.textContent = fmt(cfg[id]); save(); placeThr(); });
+  };
+  bindRange('thr'); bindRange('dur'); bindRange('cool'); bindRange('off', v => (v > 0 ? '+' : '') + v);
+  for (const id of ['beep', 'voice']) { $(id).checked = cfg[id]; $(id).addEventListener('change', e => { cfg[id] = e.target.checked; save(); }); }
+  $('msg').value = cfg.msg; $('msg').addEventListener('input', e => { cfg.msg = e.target.value; save(); });
+
+  const MIN_DB = 30, MAX_DB = 110;
+  const pct = db => Math.max(0, Math.min(100, (db - MIN_DB) / (MAX_DB - MIN_DB) * 100));
+  function placeThr() { $('thrMark').style.left = pct(cfg.thr) + '%'; }
+  placeThr();
+
+  setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); }, 1000);
+
+  // --- Audio
+  let ctx, analyser, buf, stream, paused = false;
+  let smooth = MIN_DB, aboveSince = null, lastAlert = 0, alertUntil = 0;
+  let nAlerts = 0, peak = 0, loudMs = 0, totalMs = 0, lastT = performance.now();
+  const history = []; // {t, db}
+  const HIST_MS = 5 * 60 * 1000;
+
+  async function start() {
+    $('err').textContent = '';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+    } catch (e) {
+      $('err').textContent = !window.isSecureContext
+        ? "Le micro nécessite une page en HTTPS."
+        : "Accès au micro refusé ou indisponible (" + e.name + "). Vérifiez Réglages > Safari > Microphone.";
+      return;
+    }
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    src.connect(analyser);
+    buf = new Float32Array(analyser.fftSize);
+    $('start').style.display = 'none';
+    requestWakeLock();
+    loop();
+  }
+  $('go').addEventListener('click', start);
+
+  // Garder l'écran allumé
+  let wakeLock = null;
+  async function requestWakeLock() {
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      requestWakeLock();
+      if (ctx && ctx.state !== 'running') ctx.resume();
+    }
+  });
+
+  function measure() {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    const rms = Math.sqrt(sum / buf.length);
+    const dbfs = 20 * Math.log10(rms + 1e-10);
+    // Approximation dB SPL : offset typique ~ +94..+100 pour les micros de téléphone/tablette
+    return Math.max(MIN_DB, dbfs + 100 + cfg.off);
+  }
+
+  function loop() {
+    requestAnimationFrame(loop);
+    const now = performance.now(), dt = now - lastT; lastT = now;
+    if (paused || !analyser) return;
+
+    const raw = measure();
+    // montée rapide, descente lente
+    const a = raw > smooth ? 0.3 : 0.05;
+    smooth += (raw - smooth) * a;
+    const db = smooth;
+
+    totalMs += dt;
+    if (db >= cfg.thr) loudMs += dt;
+    peak = Math.max(peak, db);
+
+    // Détection
+    if (db >= cfg.thr) {
+      aboveSince ??= now;
+      if (now - aboveSince >= cfg.dur * 1000 && now - lastAlert >= cfg.cool * 1000) fireAlert(db);
+    } else aboveSince = null;
+
+    // Historique (1 point / 250 ms)
+    if (!history.length || now - history[history.length - 1].t > 250) {
+      history.push({ t: now, db });
+      while (history.length && now - history[0].t > HIST_MS) history.shift();
+    }
+    render(db, now);
+  }
+
+  let frame = 0;
+  function render(db, now) {
+    const loud = db >= cfg.thr, near = db >= cfg.thr - 8;
+    const color = loud ? 'var(--bad)' : near ? 'var(--warn)' : 'var(--ok)';
+    $('fill').style.width = pct(db) + '%';
+    $('fill').style.background = color;
+    document.body.classList.toggle('alert', now < alertUntil);
+    if (frame++ % 6) return; // texte ~10x/s
+    $('db').textContent = Math.round(db);
+    $('db').style.color = color;
+    $('status').textContent = now < alertUntil ? '🚨 Trop de bruit !' : loud ? 'Fort' : near ? 'Ça monte…' : 'Calme';
+    $('peak').textContent = Math.round(peak);
+    $('loudPct').textContent = totalMs ? Math.round(loudMs / totalMs * 100) + '%' : '0%';
+    drawChart(now);
+  }
+
+  function drawChart(now) {
+    const c = $('chart'), dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const y = db => h - pct(db) / 100 * h;
+    const x = t => w - (now - t) / HIST_MS * w;
+    // seuil
+    g.strokeStyle = 'rgba(255,255,255,.5)'; g.setLineDash([6, 6]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, y(cfg.thr)); g.lineTo(w, y(cfg.thr)); g.stroke(); g.setLineDash([]);
+    if (history.length < 2) return;
+    // aire
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(255,59,48,.55)'); grad.addColorStop(1 - pct(cfg.thr) / 100, 'rgba(255,159,10,.45)'); grad.addColorStop(1, 'rgba(52,199,89,.25)');
+    g.fillStyle = grad; g.beginPath(); g.moveTo(x(history[0].t), h);
+    for (const p of history) g.lineTo(x(p.t), y(p.db));
+    g.lineTo(x(history[history.length - 1].t), h); g.closePath(); g.fill();
+  }
+
+  // --- Alertes
+  function fireAlert(db) {
+    const now = performance.now();
+    lastAlert = now; alertUntil = now + 4000; nAlerts++;
+    $('nAlerts').textContent = nAlerts;
+    const li = document.createElement('li');
+    li.textContent = new Date().toLocaleTimeString('fr-FR') + ' — ' + Math.round(db) + ' dB';
+    $('log').prepend(li);
+    if (cfg.beep) beep();
+    if (cfg.voice && cfg.msg && 'speechSynthesis' in window) {
+      setTimeout(() => {
+        const u = new SpeechSynthesisUtterance(cfg.msg);
+        u.lang = 'fr-FR'; u.rate = 0.95;
+        speechSynthesis.cancel(); speechSynthesis.speak(u);
+      }, cfg.beep ? 700 : 0);
+    }
+  }
+  function beep() {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [880, 660, 880].forEach((f, i) => {
+      const o = ctx.createOscillator(), gn = ctx.createGain();
+      o.frequency.value = f; o.type = 'sine';
+      gn.gain.setValueAtTime(0, t + i * 0.2);
+      gn.gain.linearRampToValueAtTime(0.4, t + i * 0.2 + 0.02);
+      gn.gain.linearRampToValueAtTime(0, t + i * 0.2 + 0.18);
+      o.connect(gn).connect(ctx.destination);
+      o.start(t + i * 0.2); o.stop(t + i * 0.2 + 0.2);
+    });
+  }
+
+  $('test').addEventListener('click', () => { lastAlert = 0; fireAlert(smooth); });
+  $('pause').addEventListener('click', () => { paused = !paused; $('pause').textContent = paused ? 'Reprendre' : 'Pause'; $('status').textContent = paused ? 'En pause' : ''; });
+  $('reset').addEventListener('click', () => { nAlerts = 0; peak = 0; loudMs = 0; totalMs = 0; history.length = 0; $('log').innerHTML = ''; $('nAlerts').textContent = 0; });
+})();
+</script>
+</body>
+</html>
