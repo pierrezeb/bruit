@@ -29,7 +29,9 @@
   .meter { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
   .level { font-size: clamp(72px, 16vw, 160px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .level small { font-size: .25em; color: var(--muted); font-weight: 500; }
-  .status { font-size: 24px; font-weight: 600; }
+  .status { font-size: 24px; font-weight: 600; text-align: center; }
+  .hint { font-size: 16px; color: var(--muted); text-align: center; min-height: 1.3em; font-variant-numeric: tabular-nums; }
+  .help { font-size: 13px; color: var(--muted); margin: 8px 0 0; line-height: 1.4; }
   .bar { width: 100%; height: 22px; background: #0003; border-radius: 11px; position: relative; overflow: hidden; }
   .bar .fill { height: 100%; width: 0; border-radius: 11px; background: var(--ok); transition: width .08s linear, background .3s; }
   .bar .thr { position: absolute; top: -4px; bottom: -4px; width: 3px; background: #fff; border-radius: 2px; }
@@ -74,6 +76,7 @@
   <section class="card meter">
     <div class="level"><span id="db">--</span><small> dB</small></div>
     <div class="status" id="status">Calme</div>
+    <div class="hint" id="hint"></div>
     <div class="bar"><div class="fill" id="fill"></div><div class="thr" id="thrMark"></div></div>
     <canvas id="chart"></canvas>
     <div class="pill">Historique 5 dernières minutes</div>
@@ -95,6 +98,7 @@
       <div class="toggle">Bip sonore <input type="checkbox" id="beep"></div>
       <div class="toggle">Message vocal <input type="checkbox" id="voice"></div>
       <input type="text" id="msg" placeholder="Message vocal">
+      <p class="help" id="voiceHelp"></p>
       <div class="row" style="margin-top:12px">
         <button id="test">Tester l'alerte</button>
         <button id="pause">Pause</button>
@@ -129,6 +133,8 @@
   };
   bindRange('thr'); bindRange('dur'); bindRange('cool'); bindRange('off', v => (v > 0 ? '+' : '') + v);
   for (const id of ['beep', 'voice']) { $(id).checked = cfg[id]; $(id).addEventListener('change', e => { cfg[id] = e.target.checked; save(); }); }
+  const updHelp = () => { $('voiceHelp').textContent = 'Le message est lu quand le bruit reste au-dessus de ' + cfg.thr + ' dB pendant ' + cfg.dur + ' s, puis au maximum une fois toutes les ' + cfg.cool + ' s. « Tester l\'alerte » le déclenche tout de suite.'; };
+  document.addEventListener('input', updHelp); updHelp();
   $('msg').value = cfg.msg; $('msg').addEventListener('input', e => { cfg.msg = e.target.value; save(); });
 
   const MIN_DB = 30, MAX_DB = 110;
@@ -167,7 +173,13 @@
     requestWakeLock();
     loop();
   }
-  $('go').addEventListener('click', start);
+  function unlockSpeech() {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance('Écoute activée');
+    u.lang = 'fr-FR'; u.volume = cfg.voice ? 0.6 : 0;
+    speechSynthesis.speak(u);
+  }
+  $('go').addEventListener('click', () => { unlockSpeech(); start(); });
 
   // Garder l'écran allumé
   let wakeLock = null;
@@ -231,6 +243,13 @@
     $('db').textContent = Math.round(db);
     $('db').style.color = color;
     $('status').textContent = now < alertUntil ? '🚨 Trop de bruit !' : loud ? 'Fort' : near ? 'Ça monte…' : 'Calme';
+    const coolLeft = cfg.cool * 1000 - (now - lastAlert);
+    let hint = '';
+    if (now < alertUntil && cfg.voice) hint = '« ' + cfg.msg + ' »';
+    else if (lastAlert && coolLeft > 0) hint = 'Prochaine alerte possible dans ' + Math.ceil(coolLeft / 1000) + ' s';
+    else if (aboveSince !== null) hint = 'Alerte dans ' + Math.max(0, cfg.dur - (now - aboveSince) / 1000).toFixed(1) + ' s si ça continue';
+    else hint = 'Alerte si > ' + cfg.thr + ' dB pendant ' + cfg.dur + ' s';
+    $('hint').textContent = hint;
     $('peak').textContent = Math.round(peak);
     $('loudPct').textContent = totalMs ? Math.round(loudMs / totalMs * 100) + '%' : '0%';
     drawChart(now);
@@ -269,7 +288,9 @@
     if (cfg.voice && cfg.msg && 'speechSynthesis' in window) {
       setTimeout(() => {
         const u = new SpeechSynthesisUtterance(cfg.msg);
-        u.lang = 'fr-FR'; u.rate = 0.95;
+        u.lang = 'fr-FR'; u.rate = 0.95; u.volume = 1;
+        const fr = speechSynthesis.getVoices().find(v => v.lang && v.lang.startsWith('fr'));
+        if (fr) u.voice = fr;
         speechSynthesis.cancel(); speechSynthesis.speak(u);
       }, cfg.beep ? 700 : 0);
     }
