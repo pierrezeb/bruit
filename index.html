@@ -77,6 +77,7 @@
     <div class="level"><span id="db">--</span><small> dB</small></div>
     <div class="status" id="status">Calme</div>
     <div class="hint" id="hint"></div>
+    <div class="hint" id="tapMsg" style="color:var(--warn)"></div>
     <div class="bar"><div class="fill" id="fill"></div><div class="thr" id="thrMark"></div></div>
     <canvas id="chart"></canvas>
     <div class="pill">Historique 5 dernières minutes</div>
@@ -113,6 +114,7 @@
         <div><b id="loudPct">0%</b><span>temps trop fort</span></div>
       </div>
       <ul id="log"></ul>
+      <p class="help" id="diag"></p>
     </div>
   </section>
 </main>
@@ -151,35 +153,56 @@
   const history = []; // {t, db}
   const HIST_MS = 5 * 60 * 1000;
 
-  async function start() {
+  // Tout ce qui débloque l'audio sur iOS doit se faire DANS le toucher, avant tout "await".
+  function start() {
     $('err').textContent = '';
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-      });
-    } catch (e) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.resume();
+      const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();
+      s.buffer = b; s.connect(ctx.destination); s.start(0);
+    } catch (e) { showErr('Audio : ' + e.message); }
+    const p = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+      ? navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+      : Promise.reject(new Error('getUserMedia indisponible'));
+    p.then(st => {
+      stream = st;
+      if (ctx.state !== 'running') ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      src.connect(analyser);
+      buf = new Float32Array(analyser.fftSize);
+      $('start').style.display = 'none';
+      requestWakeLock();
+      loop();
+      // La voix est débloquée au premier toucher sur l'écran principal (l'iPad refuse
+      // souvent de parler et d'ouvrir le micro dans le même geste).
+    }).catch(e => {
       $('err').textContent = !window.isSecureContext
         ? "Le micro nécessite une page en HTTPS."
-        : "Accès au micro refusé ou indisponible (" + e.name + "). Vérifiez Réglages > Safari > Microphone.";
-      return;
-    }
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const src = ctx.createMediaStreamSource(stream);
-    analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    src.connect(analyser);
-    buf = new Float32Array(analyser.fftSize);
-    $('start').style.display = 'none';
-    requestWakeLock();
-    loop();
+        : "Accès au micro refusé ou indisponible (" + (e.name || e.message) + "). Vérifiez Réglages > Safari > Microphone.";
+    });
   }
+  let speechUnlocked = false;
   function unlockSpeech() {
-    if (!('speechSynthesis' in window)) return;
-    const u = new SpeechSynthesisUtterance('Écoute activée');
-    u.lang = 'fr-FR'; u.volume = cfg.voice ? 0.6 : 0;
+    if (speechUnlocked || !('speechSynthesis' in window)) return;
+    speechUnlocked = true;
+    const u = new SpeechSynthesisUtterance('Alerte vocale activée');
+    u.lang = 'fr-FR'; u.volume = 0.7;
     speechSynthesis.speak(u);
   }
-  $('go').addEventListener('click', () => { unlockSpeech(); start(); });
+  $('go').addEventListener('click', start);
+  // Chaque toucher sur la page : relance l'audio si iOS l'a suspendu, débloque la voix
+  document.addEventListener('touchend', onTap, { passive: true });
+  document.addEventListener('click', onTap);
+  function onTap(e) {
+    if (!analyser) return;
+    if (ctx && ctx.state !== 'running') ctx.resume();
+    if (cfg.voice) unlockSpeech();
+  }
+  function showErr(m) { $('diag').textContent = '⚠️ ' + m; }
+  window.addEventListener('error', e => showErr(e.message));
 
   // Garder l'écran allumé
   let wakeLock = null;
@@ -250,6 +273,10 @@
     else if (aboveSince !== null) hint = 'Alerte dans ' + Math.max(0, cfg.dur - (now - aboveSince) / 1000).toFixed(1) + ' s si ça continue';
     else hint = 'Alerte si > ' + cfg.thr + ' dB pendant ' + cfg.dur + ' s';
     $('hint').textContent = hint;
+    const audioOk = ctx && ctx.state === 'running';
+    $('tapMsg').textContent = !audioOk ? '👆 Touchez l\'écran pour réactiver le son'
+      : (cfg.voice && !speechUnlocked ? '👆 Touchez l\'écran une fois pour activer la voix' : '');
+    if (frame % 60 === 1) $('diag').textContent = 'Audio : ' + (ctx ? ctx.state : '—') + ' · voix : ' + (!('speechSynthesis' in window) ? 'non supportée' : speechUnlocked ? 'activée' : 'pas encore activée');
     $('peak').textContent = Math.round(peak);
     $('loudPct').textContent = totalMs ? Math.round(loudMs / totalMs * 100) + '%' : '0%';
     drawChart(now);
@@ -277,7 +304,7 @@
   }
 
   // --- Alertes
-  function fireAlert(db) {
+  function fireAlert(db, fromTap = false) {
     const now = performance.now();
     lastAlert = now; alertUntil = now + 4000; nAlerts++;
     $('nAlerts').textContent = nAlerts;
@@ -286,13 +313,14 @@
     $('log').prepend(li);
     if (cfg.beep) beep();
     if (cfg.voice && cfg.msg && 'speechSynthesis' in window) {
-      setTimeout(() => {
+      const say = () => {
         const u = new SpeechSynthesisUtterance(cfg.msg);
         u.lang = 'fr-FR'; u.rate = 0.95; u.volume = 1;
         const fr = speechSynthesis.getVoices().find(v => v.lang && v.lang.startsWith('fr'));
         if (fr) u.voice = fr;
         speechSynthesis.cancel(); speechSynthesis.speak(u);
-      }, cfg.beep ? 700 : 0);
+      };
+      if (fromTap) say(); else setTimeout(say, cfg.beep ? 700 : 0);
     }
   }
   function beep() {
@@ -309,7 +337,7 @@
     });
   }
 
-  $('test').addEventListener('click', () => { lastAlert = 0; fireAlert(smooth); });
+  $('test').addEventListener('click', () => { speechUnlocked = true; lastAlert = 0; fireAlert(smooth, true); });
   $('pause').addEventListener('click', () => { paused = !paused; $('pause').textContent = paused ? 'Reprendre' : 'Pause'; $('status').textContent = paused ? 'En pause' : ''; });
   $('reset').addEventListener('click', () => { nAlerts = 0; peak = 0; loudMs = 0; totalMs = 0; history.length = 0; $('log').innerHTML = ''; $('nAlerts').textContent = 0; });
 })();
