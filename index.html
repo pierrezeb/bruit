@@ -99,6 +99,12 @@
       <div class="toggle">Bip sonore <input type="checkbox" id="beep"></div>
       <div class="toggle">Message vocal <input type="checkbox" id="voice"></div>
       <input type="text" id="msg" placeholder="Message vocal">
+      <div class="row" style="margin-top:10px">
+        <button id="rec">🎙️ Enregistrer ma voix</button>
+        <button id="play" hidden>▶️ Écouter</button>
+        <button id="delRec" hidden>🗑️</button>
+      </div>
+      <p class="help" id="recInfo">Si l'appareil ne lit pas le texte à voix haute, enregistrez votre propre message (10 s max) : il sera joué à la place.</p>
       <p class="help" id="voiceHelp"></p>
       <div class="row" style="margin-top:12px">
         <button id="test">Tester l'alerte</button>
@@ -176,6 +182,8 @@
       $('start').style.display = 'none';
       requestWakeLock();
       loop();
+      let saved = null; try { saved = localStorage.getItem(REC_KEY); } catch {}
+      if (saved) loadRec(saved);
       // La voix est débloquée au premier toucher sur l'écran principal (l'iPad refuse
       // souvent de parler et d'ouvrir le micro dans le même geste).
     }).catch(e => {
@@ -320,9 +328,53 @@
         if (fr) u.voice = fr;
         speechSynthesis.cancel(); speechSynthesis.speak(u);
       };
-      if (fromTap) say(); else setTimeout(say, cfg.beep ? 700 : 0);
+      const go = recBuf ? playRec : say;
+      if (fromTap || !cfg.beep) go(); else setTimeout(go, 700);
     }
   }
+  // --- Message enregistré (lu via Web Audio, comme le bip, donc fiable sur iPad)
+  let recBuf = null, recorder = null, recTimer = null;
+  const REC_KEY = 'bruit-rec';
+  async function loadRec(dataUrl) {
+    try {
+      const ab = await (await fetch(dataUrl)).arrayBuffer();
+      recBuf = await new Promise((res, rej) => ctx.decodeAudioData(ab, res, rej));
+    } catch (e) { recBuf = null; showErr('Lecture de l\'enregistrement impossible : ' + (e && e.message || e)); }
+    updRecUI();
+  }
+  function updRecUI() {
+    $('play').hidden = $('delRec').hidden = !recBuf;
+    $('rec').textContent = recorder ? '⏹️ Arrêter' : recBuf ? '🎙️ Réenregistrer' : '🎙️ Enregistrer ma voix';
+    $('recInfo').textContent = recorder ? 'Enregistrement… parlez maintenant (10 s max).'
+      : recBuf ? 'Votre message enregistré sera joué lors des alertes (' + recBuf.duration.toFixed(1) + ' s).'
+      : 'Si l\'appareil ne lit pas le texte à voix haute, enregistrez votre propre message (10 s max) : il sera joué à la place.';
+  }
+  function playRec() {
+    if (!recBuf || !ctx) return;
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    g.gain.value = 1.5; src.buffer = recBuf; src.connect(g).connect(ctx.destination); src.start();
+  }
+  $('rec').addEventListener('click', () => {
+    if (recorder) { recorder.stop(); return; }
+    if (!stream || !window.MediaRecorder) { showErr('Enregistrement non supporté sur cet appareil.'); return; }
+    const chunks = [];
+    try { recorder = new MediaRecorder(stream); } catch (e) { showErr('Enregistrement : ' + e.message); return; }
+    paused = true; // ne pas déclencher d'alerte pendant qu'on parle
+    recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      clearTimeout(recTimer); recorder = null; paused = false; smooth = MIN_DB; aboveSince = null;
+      const blob = new Blob(chunks, { type: chunks[0] ? chunks[0].type : 'audio/mp4' });
+      const fr = new FileReader();
+      fr.onload = () => { try { localStorage.setItem(REC_KEY, fr.result); } catch {} loadRec(fr.result); };
+      fr.readAsDataURL(blob);
+    };
+    recorder.start();
+    recTimer = setTimeout(() => recorder && recorder.stop(), 10000);
+    updRecUI();
+  });
+  $('play').addEventListener('click', playRec);
+  $('delRec').addEventListener('click', () => { recBuf = null; try { localStorage.removeItem(REC_KEY); } catch {} updRecUI(); });
+
   function beep() {
     if (!ctx) return;
     const t = ctx.currentTime;
